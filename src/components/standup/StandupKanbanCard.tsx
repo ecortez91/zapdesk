@@ -6,6 +6,7 @@ import { CSS } from '@dnd-kit/utilities';
 import Link from 'next/link';
 import { Github } from 'lucide-react';
 import { Avatar, PriorityIndicator } from '@/components/common';
+import StartUnknownBadge from '@/components/common/StartUnknownBadge';
 import { isGitHubItem } from '@/lib/github-kanban';
 import { sourceAccentStyle } from '@/lib/source-colors';
 import { workItemTypeBadgeStyle } from '@/lib/work-item-type-colors';
@@ -171,6 +172,8 @@ export default function StandupKanbanCard({
           )}
         </div>
       </div>
+
+      {item.startUnknown && <StartUnknownBadge />}
 
       <h4
         className={`${hasFooter ? 'mb-1' : ''} line-clamp-2 text-sm leading-snug font-medium text-[var(--text-primary)]`}

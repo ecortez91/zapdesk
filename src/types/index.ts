@@ -152,6 +152,8 @@ export interface Ticket {
   // For a GitHub issue: its page on GitHub, and "owner/repo#123"
   sourceUrl?: string;
   sourceRef?: string;
+  /** A GitHub issue shown as Open because its pull requests could not be checked. */
+  startUnknown?: boolean;
   title: string;
   description: string;
   reproSteps?: string;
@@ -687,6 +689,8 @@ export interface WorkItem {
   source?: WorkSource;
   sourceUrl?: string;
   sourceRef?: string;
+  /** A GitHub issue shown as Open because its pull requests could not be checked. */
+  startUnknown?: boolean;
   // Optional ticket-specific fields (populated when item is a ticket)
   requester?: Customer;
   organization?: Organization;
@@ -748,6 +752,8 @@ export interface StandupWorkItem {
   source?: WorkSource;
   sourceUrl?: string;
   sourceRef?: string;
+  /** A GitHub issue shown as Open because its pull requests could not be checked. */
+  startUnknown?: boolean;
 }
 
 /** What happened to a pull request inside the activity window. */
