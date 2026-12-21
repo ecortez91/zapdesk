@@ -68,7 +68,10 @@ export default function StandupKanbanCard({
   // The amber 72-hour badge, and the description that names it (#586).
   const showRecent = !highlight && !!recent;
   const recentId = useId();
-  const describedBy = showRecent ? recentId : undefined;
+  const startUnknownId = useId();
+  const describedBy =
+    [showRecent && recentId, item.startUnknown && startUnknownId].filter(Boolean).join(' ') ||
+    undefined;
 
   // Where the card came from, down its left edge (#465).
   const accent = sourceAccentStyle(item);
@@ -173,7 +176,7 @@ export default function StandupKanbanCard({
         </div>
       </div>
 
-      {item.startUnknown && <StartUnknownBadge />}
+      {item.startUnknown && <StartUnknownBadge descriptionId={startUnknownId} />}
 
       <h4
         className={`${hasFooter ? 'mb-1' : ''} line-clamp-2 text-sm leading-snug font-medium text-[var(--text-primary)]`}
