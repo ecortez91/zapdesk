@@ -33,6 +33,8 @@ export interface GitHubSource extends GitHubIssuesConfig {
   failed: string[];
   /** Entries of `failed` whose installation was removed or suspended on GitHub (#735). */
   problems: GitHubAppProblem[];
+  /** Projects whose GitHub App repositories could not be listed, by name. */
+  failedProjects?: string[];
 }
 
 /**
@@ -68,5 +70,6 @@ export async function gitHubSourceFor(
     },
     failed: mapping.failed,
     problems: mapping.problems,
+    failedProjects: mapping.failedProjects,
   };
 }

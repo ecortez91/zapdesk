@@ -1047,6 +1047,11 @@ export interface AppRepoMapping {
    * suspended on GitHub, so the warning can say why and what to do (#735).
    */
   problems: GitHubAppProblem[];
+  /**
+   * Names of the projects whose connection, or its installation, could not be
+   * read, so `projectRepos` may lack repositories of theirs.
+   */
+  failedProjects: string[];
 }
 
 /**
@@ -1065,6 +1070,7 @@ export async function appProjectRepos(
     installations: {},
     failed: [],
     problems: [],
+    failedProjects: [],
   };
 
   // In project name order, the order the GitHub page uses too: a repository
@@ -1100,6 +1106,10 @@ export async function appProjectRepos(
     })
   );
 
+  links.forEach((link, index) => {
+    if (link.status === 'rejected') mapping.failedProjects.push(ordered[index].name);
+  });
+
   for (const read of reads) {
     if (!read) continue;
     if ('error' in read) {
@@ -1109,6 +1119,8 @@ export async function appProjectRepos(
         mapping.failed.push(name);
         if (read.problem) mapping.problems.push({ name, reason: read.problem });
       }
+      // With nothing ticked for the project, nothing of it is missing.
+      if (read.link.repos?.length !== 0) mapping.failedProjects.push(read.project.name);
       continue;
     }
     // Only the repositories ticked for this project, when a choice was made.
