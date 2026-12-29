@@ -1014,10 +1014,12 @@ function StandupPageContent() {
         name: g.groupName,
         emails: assigneeEmails(g.columns),
       })),
-      ...roster,
+      ...roster.people,
     ];
-    return findPersonOnBoard(requestedPerson, people, known);
-  }, [standupData, boardData, groupBy, requestedPerson, people, roster]);
+    // Until the organisation's people are read, "no one" is not known: a
+    // failed read offers a retry instead.
+    return findPersonOnBoard(requestedPerson, people, known, roster.status);
+  }, [standupData, boardData, groupBy, requestedPerson, people, roster.people, roster.status]);
   // The person as the board names them, so ?person=alex and the picker agree.
   const personFilter = personMatch?.kind === 'match' ? personMatch.name : null;
   // Asked for someone the board shows no cards for: unknown, ambiguous, or
@@ -1627,8 +1629,22 @@ function StandupPageContent() {
                         ? `No one called “${personMatch.requested}” on this board.`
                         : personMatch.kind === 'no-cards'
                           ? `No cards for ${personMatch.name} on this board with these filters.`
-                          : `“${personMatch.requested}” matches more than one person. Choose one:`}
+                          : personMatch.kind === 'unchecked'
+                            ? personMatch.roster === 'loading'
+                              ? `Looking for “${personMatch.requested}” in the organisation…`
+                              : `Could not check who “${personMatch.requested}” is: the organisation's people did not load.`
+                            : `“${personMatch.requested}” matches more than one person. Choose one:`}
                     </p>
+                    {personMatch.kind === 'unchecked' && personMatch.roster === 'error' && (
+                      <button
+                        type="button"
+                        onClick={roster.retry}
+                        className="rounded-md border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--surface-hover)]"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                      >
+                        Try again
+                      </button>
+                    )}
                     {personMatch.kind === 'ambiguous' && (
                       <div className="flex flex-wrap justify-center gap-2">
                         {personMatch.names.map((name) => (

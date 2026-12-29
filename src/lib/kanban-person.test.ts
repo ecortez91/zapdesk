@@ -345,6 +345,51 @@ describe('findPersonOnBoard (#751)', () => {
   it('asks for no one when the parameter is blank', () => {
     expect(findPersonOnBoard(' ', onBoard, known)).toBeNull();
   });
+
+  // A card whose DevOps identity lookup failed keeps the name but no email;
+  // the roster's email then names someone whose group is on the board.
+  it('matches the group on the board when only the roster knows the email', () => {
+    const noEmail: BoardPerson[] = [{ name: 'Sam Taylor', emails: [] }];
+    expect(findPersonOnBoard('sam.taylor@example.com', noEmail, known)).toEqual({
+      kind: 'match',
+      name: 'Sam Taylor',
+    });
+  });
+
+  it('lists the choices when several known people share the part asked for', () => {
+    const team: BoardPerson[] = [
+      { name: 'Sam Taylor', emails: [] },
+      { name: 'Samira Khan', emails: [] },
+    ];
+    expect(findPersonOnBoard('sam', onBoard, team)).toEqual({
+      kind: 'ambiguous',
+      requested: 'sam',
+      names: ['Sam Taylor', 'Samira Khan'],
+    });
+  });
+
+  // Without the organisation's people, "no one" is not known yet.
+  it.each(['loading', 'error'] as const)(
+    'does not report no one while the roster is %s',
+    (roster) => {
+      expect(findPersonOnBoard('Jordan', onBoard, known, roster)).toEqual({
+        kind: 'unchecked',
+        requested: 'Jordan',
+        roster,
+      });
+    }
+  );
+
+  it('still answers from the board while the roster is not ready', () => {
+    expect(findPersonOnBoard('alex', onBoard, known, 'error')).toEqual({
+      kind: 'match',
+      name: 'Alex Morgan',
+    });
+    expect(findPersonOnBoard('sam', onBoard, known, 'loading')).toEqual({
+      kind: 'no-cards',
+      name: 'Sam Taylor',
+    });
+  });
 });
 
 describe('emptyStandup (#751)', () => {

@@ -45,7 +45,9 @@ export type PersonMatch =
   | { kind: 'none'; requested: string }
   | { kind: 'ambiguous'; requested: string; names: string[] }
   /** Someone the organisation knows, with no cards under the board's filters. */
-  | { kind: 'no-cards'; name: string };
+  | { kind: 'no-cards'; name: string }
+  /** Not on the board, and the organisation's people are not read yet, or failed to be. */
+  | { kind: 'unchecked'; requested: string; roster: 'loading' | 'error' };
 
 /** Text as matching sees it: no accents, single spaces, lower case. */
 function normalise(text: string): string {
@@ -102,19 +104,30 @@ export function matchPerson(
 /**
  * `matchPerson` on the board, telling someone real who simply has no cards
  * under the current filters (another project, the current sprint) from a name
- * nobody has. `known` is everyone the organisation knows of.
+ * nobody has. `known` is everyone the organisation knows of; `roster` says
+ * whether the organisation's part of it has been read, since without it "no
+ * one" is not known.
  */
 export function findPersonOnBoard(
   requested: string | null,
   onBoard: readonly BoardPerson[],
-  known: readonly BoardPerson[]
+  known: readonly BoardPerson[],
+  roster: 'loading' | 'ready' | 'error' = 'ready'
 ): PersonMatch | null {
   const match = matchPerson(requested, onBoard);
   if (match?.kind !== 'none') return match;
   // One entry per person: someone with cards and in the organisation is
   // listed twice, and must not read as two people.
   const elsewhere = matchPerson(requested, mergePeople(known));
-  return elsewhere?.kind === 'match' ? { kind: 'no-cards', name: elsewhere.name } : match;
+  if (elsewhere?.kind === 'ambiguous') return elsewhere;
+  if (elsewhere?.kind === 'match') {
+    // Found by an email only the roster has: a card whose identity lookup
+    // failed keeps the name but no email, so the group may be here after all.
+    return onBoard.some((p) => p.name === elsewhere.name)
+      ? elsewhere
+      : { kind: 'no-cards', name: elsewhere.name };
+  }
+  return roster === 'ready' ? match : { kind: 'unchecked', requested: match.requested, roster };
 }
 
 /** One entry per group name, every email kept, in first-seen order. */
