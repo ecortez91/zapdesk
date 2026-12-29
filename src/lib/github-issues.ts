@@ -10,6 +10,7 @@
  */
 
 import type { DevOpsProject, Organization, Ticket, User } from '@/types';
+import { readClosingLinks } from './github-closing-links';
 import { linkedIssueRefs } from './github-linked-issues';
 import { gitHubStartUnknown, gitHubStatusFor, gitHubTicketStatus } from './github-process';
 import { CLOSED_WINDOW_DAYS, type ClosedWindow } from './closed-window';
@@ -137,6 +138,8 @@ export interface GitHubUser {
 export interface GitHubIssue {
   id: number;
   number: number;
+  /** GraphQL node id. Read for a pull request's closing links only. */
+  node_id?: string;
   title: string;
   /** Markdown. Read for a pull request's closing references only. */
   body?: string | null;
@@ -590,23 +593,56 @@ const readHeaders = (token: string) => ({
   'X-GitHub-Api-Version': '2022-11-28',
 });
 
-/** The issues each open pull request in a listing closes; those that close none are left out. */
+/** An open pull request in a listing, with the issues its text closes. */
+interface ListedPull extends OpenPullLinks {
+  /** GraphQL node id, for GitHub's own closing links. */
+  nodeId?: string;
+}
+
+/** Every open pull request in a listing, with the issues its text closes. */
 function pullLinks(items: GitHubIssue[], repoOf: (item: GitHubIssue) => string | null | undefined) {
-  const links: OpenPullLinks[] = [];
+  const pulls: ListedPull[] = [];
   for (const item of items) {
     const repo = item.pull_request ? repoOf(item) : null;
     if (!repo) continue;
-    const issues = linkedIssueRefs(item, repo);
-    if (issues.length > 0) links.push({ repo, issues });
+    pulls.push({ repo, issues: linkedIssueRefs(item, repo), nodeId: item.node_id });
   }
-  return links;
+  return pulls;
+}
+
+/**
+ * Adds GitHub's own closing links to what the pull requests' text says, so a
+ * link made only in the *Development* sidebar counts too, and leaves out the
+ * pull requests that close nothing. Links that could not be read make the
+ * answer incomplete, never "none".
+ */
+async function withClosingLinks(
+  scope: string,
+  token: string,
+  pulls: ListedPull[],
+  complete: boolean
+): Promise<OpenPulls> {
+  const ids = pulls.flatMap((pull) => (pull.nodeId ? [pull.nodeId] : []));
+  if (ids.length < pulls.length) complete = false;
+  const links = ids.length > 0 ? await readClosingLinks(ids, token, GITHUB_TIMEOUT_MS) : new Map();
+  if (!links) {
+    console.warn(`[GitHub] Not every open pull request's links in ${scope} could be read.`);
+    complete = false;
+  }
+  const openPulls: OpenPullLinks[] = [];
+  for (const { repo, issues, nodeId } of pulls) {
+    const all = new Set([...issues, ...((nodeId && links?.get(nodeId)) || [])]);
+    if (all.size > 0) openPulls.push({ repo, issues: [...all] });
+  }
+  return { openPulls, pullsComplete: complete };
 }
 
 /**
  * The open pull requests an issue listing holds, and the older ones it missed.
  *
  * GitHub's issues endpoint returns pull requests too, with their description,
- * so knowing which issues have one costs no request of its own. Only when the
+ * so finding them costs no request of its own; their sidebar links take one
+ * GraphQL query per batch of them (`withClosingLinks`). Only when the
  * listing hit its page cap are the rest asked for, and since it is newest
  * first, the rest is what was created up to the last item read: normally one
  * search. A search that fails leaves the answer unknown rather than "none",
@@ -620,9 +656,22 @@ async function openPullsOf(
   capped: boolean
 ): Promise<OpenPulls> {
   const wholeOrg = isOrgWildcard(scope);
-  const openPulls = pullLinks(open, (item) => (wholeOrg ? item.repository?.full_name : scope));
-  if (!capped) return { openPulls, pullsComplete: true };
+  const pulls = pullLinks(open, (item) => (wholeOrg ? item.repository?.full_name : scope));
+  if (!capped) return withClosingLinks(scope, token, pulls, true);
+  return withClosingLinks(scope, token, pulls, await olderPulls(scope, token, open, pulls));
+}
 
+/**
+ * Adds to `pulls` the open pull requests older than a capped listing. True
+ * when every one of them was read.
+ */
+async function olderPulls(
+  scope: string,
+  token: string,
+  open: GitHubIssue[],
+  pulls: ListedPull[]
+): Promise<boolean> {
+  const wholeOrg = isOrgWildcard(scope);
   const qualifier = wholeOrg ? `org:${scope.slice(0, -2)}` : `repo:${scope}`;
   const query = encodeURIComponent(
     `${qualifier} is:pr is:open created:<=${open[open.length - 1].created_at}`
@@ -643,7 +692,7 @@ async function openPullsOf(
       if (!Array.isArray(data.items)) break;
       // An incomplete page may still name pull requests: those count, but the
       // search as a whole cannot say "no others".
-      openPulls.push(
+      pulls.push(
         ...pullLinks(
           data.items,
           (item: GitHubIssue & { repository_url?: string }) =>
@@ -651,13 +700,13 @@ async function openPullsOf(
         )
       );
       if (data.incomplete_results) break;
-      if (data.items.length < PAGE_SIZE) return { openPulls, pullsComplete: true };
+      if (data.items.length < PAGE_SIZE) return true;
     }
     console.warn(`[GitHub] Not every open pull request in ${scope} could be read.`);
   } catch (error) {
     console.error(`[GitHub] Failed to read the older open pull requests in ${scope}:`, error);
   }
-  return { openPulls, pullsComplete: false };
+  return false;
 }
 
 async function fetchIssuePage(scope: string, token: string, query: string): Promise<GitHubIssue[]> {

@@ -521,10 +521,50 @@ describe('fetching', () => {
 
   const calledUrls = () => fetchMock.mock.calls.map(([url]) => new URL(String(url)));
 
+  /**
+   * GitHub's own closing links (keyword or *Development* sidebar), by pull
+   * request node id, as `owner/repo#123`. `'more'` in a list says GitHub has
+   * more than one read returns; a number answers every query with that status,
+   * and `'errors'` with a GraphQL error.
+   */
+  let sidebar: Record<string, string[]> | number | 'errors' = {};
+  const graphQlMock = vi.fn(async (init?: RequestInit) => {
+    if (typeof sidebar === 'number') return new Response('nope', { status: sidebar });
+    if (sidebar === 'errors') return Response.json({ errors: [{ message: 'nope' }] });
+    const { ids } = JSON.parse(String(init?.body)).variables as { ids: string[] };
+    const links = sidebar;
+    return Response.json({
+      data: {
+        nodes: ids.map((id) => {
+          const refs = links[id] ?? [];
+          return {
+            id,
+            closingIssuesReferences: {
+              pageInfo: { hasNextPage: refs.includes('more') },
+              nodes: refs
+                .filter((ref) => ref !== 'more')
+                .map((ref) => {
+                  const [nameWithOwner, number] = ref.split('#');
+                  return { number: Number(number), repository: { nameWithOwner } };
+                }),
+            },
+          };
+        }),
+      },
+    });
+  });
+  const graphQlIds = () =>
+    graphQlMock.mock.calls.flatMap(
+      ([init]) => (JSON.parse(String(init?.body)).variables as { ids: string[] }).ids
+    );
+
   beforeEach(() => {
     vi.clearAllMocks();
     clearGitHubIssuesCache();
-    vi.stubGlobal('fetch', fetchMock);
+    sidebar = {};
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) =>
+      new URL(String(input)).pathname === '/graphql' ? graphQlMock(init) : fetchMock(input, init)
+    );
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -854,13 +894,20 @@ describe('fetching', () => {
     const assigned = (number: number, overrides: Partial<GitHubIssue> = {}) =>
       issue({ id: number, number, assignee: sam, ...overrides });
     const pull = (number: number, body: string, overrides: Partial<GitHubIssue> = {}) =>
-      issue({ id: number, number, body, pull_request: { url: 'x' }, ...overrides });
+      issue({
+        id: number,
+        number,
+        body,
+        node_id: `PR_${number}`,
+        pull_request: { url: 'x' },
+        ...overrides,
+      });
     const states = (tickets: Array<{ sourceRef?: string; devOpsState: string }>) =>
       Object.fromEntries(tickets.map((t) => [t.sourceRef, t.devOpsState]));
     const read = (projectRepos: Record<string, string[]> = { Internal: ['acme/portal'] }) =>
       getGitHubTickets([project('Internal')], 'KnowAll', { token: 'secret-token', projectRepos });
 
-    it('is told by the open pull requests in the listing, with no extra request', async () => {
+    it('is told by the open pull requests in the listing and their GitHub links', async () => {
       gitHub({
         'acme/portal': {
           open: [
@@ -890,6 +937,91 @@ describe('fetching', () => {
       expect(tickets.find((t) => t.workItemId === 1)?.status).toBe('New');
       expect(tickets.some((t) => t.startUnknown)).toBe(false);
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      // One GraphQL read for the open pull requests' links, none for the closed one.
+      expect(graphQlMock).toHaveBeenCalledTimes(1);
+      expect(graphQlIds()).toEqual(['PR_20', 'PR_21', 'PR_22']);
+    });
+
+    // A pull request linked in GitHub's Development sidebar names no issue in
+    // its text; GitHub's closing references still carry the link.
+    it('counts a pull request linked only in the Development sidebar', async () => {
+      sidebar = { PR_20: ['acme/portal#1'], PR_21: ['Acme/Portal#2'] };
+      gitHub({
+        'acme/portal': {
+          open: [
+            [
+              assigned(1),
+              assigned(2),
+              assigned(3),
+              pull(20, 'Tidies the export'),
+              pull(21, 'Fixes #3'),
+            ],
+          ],
+        },
+      });
+
+      const { tickets } = await read();
+
+      expect(states(tickets)).toEqual({
+        'acme/portal#1': 'Open',
+        'acme/portal#2': 'Open',
+        'acme/portal#3': 'Open',
+      });
+      expect(tickets.some((t) => t.startUnknown)).toBe(false);
+    });
+
+    it('asks nothing more when the listing holds no open pull request', async () => {
+      gitHub({ 'acme/portal': { open: [[assigned(1)]] } });
+
+      const { tickets } = await read();
+
+      expect(states(tickets)).toEqual({ 'acme/portal#1': 'To Do' });
+      expect(graphQlMock).not.toHaveBeenCalled();
+    });
+
+    it('reads the links of many open pull requests in batches', async () => {
+      const pulls = Array.from({ length: 120 }, (_, i) => pull(100 + i, 'Tidies'));
+      sidebar = { PR_219: ['acme/portal#1'] };
+      gitHub({ 'acme/portal': { open: [[assigned(1), assigned(2), ...pulls]] } });
+
+      const { tickets } = await read();
+
+      expect(states(tickets)).toEqual({ 'acme/portal#1': 'Open', 'acme/portal#2': 'To Do' });
+      expect(graphQlMock.mock.calls.length).toBeGreaterThan(1);
+      expect(new Set(graphQlIds()).size).toBe(120);
+    });
+
+    // A failed read of the links is unknown, not "none": a keyword link still
+    // counts, and every other assigned issue stays Open and is marked.
+    it.each([
+      ['fails', () => (sidebar = 502)],
+      ['answers with an error', () => (sidebar = 'errors')],
+      ['has more links than one read returns', () => (sidebar = { PR_20: ['more'] })],
+    ])('marks issues as unknown when reading the links %s', async (_, set) => {
+      set();
+      gitHub({
+        'acme/portal': { open: [[assigned(1), assigned(2), pull(20, 'Fixes #2')]] },
+      });
+
+      const { tickets, failedRepos } = await read();
+
+      expect(failedRepos).toEqual([]);
+      expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
+        ['acme/portal#1', 'Open', true],
+        ['acme/portal#2', 'Open', undefined],
+      ]);
+    });
+
+    it('marks issues as unknown when an open pull request has no node id', async () => {
+      gitHub({
+        'acme/portal': {
+          open: [[assigned(1), pull(20, 'Tidies', { node_id: undefined })]],
+        },
+      });
+
+      const { tickets } = await read();
+
+      expect(tickets[0]).toMatchObject({ devOpsState: 'Open', startUnknown: true });
     });
 
     it('counts a pull request in another repository', async () => {
@@ -993,6 +1125,26 @@ describe('fetching', () => {
       expect(searches()[0].searchParams.get('q')).toBe(
         'repo:acme/portal is:pr is:open created:<=2026-10-04T09:00:00Z'
       );
+    });
+
+    it('counts a sidebar link on a pull request the older search found', async () => {
+      sidebar = { PR_3: ['acme/portal#1001'] };
+      capped(() =>
+        Response.json({
+          items: [
+            Object.assign(pull(3, 'Tidies the export'), {
+              repository_url: 'https://api.github.com/repos/acme/portal',
+            }),
+          ],
+        })
+      );
+
+      const { tickets } = await read();
+
+      expect(states(tickets)['acme/portal#1001']).toBe('Open');
+      expect(states(tickets)['acme/portal#1002']).toBe('To Do');
+      expect(tickets.some((t) => t.startUnknown)).toBe(false);
+      expect(graphQlIds()).toEqual(['PR_3']);
     });
 
     it.each([
