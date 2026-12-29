@@ -605,7 +605,10 @@ function pullLinks(items: GitHubIssue[], repoOf: (item: GitHubIssue) => string |
   for (const item of items) {
     const repo = item.pull_request ? repoOf(item) : null;
     if (!repo) continue;
-    pulls.push({ repo, issues: linkedIssueRefs(item, repo), nodeId: item.node_id });
+    // The description alone: GitHub closes an issue on merge only from there,
+    // so a keyword in the title is no sign the work was started.
+    const issues = linkedIssueRefs({ title: '', body: item.body }, repo);
+    pulls.push({ repo, issues, nodeId: item.node_id });
   }
   return pulls;
 }
@@ -1090,6 +1093,13 @@ export async function getGitHubTickets(
   /** A wildcard leaves a repository the mapping names to that project. */
   const namedElsewhere = (repo: string) =>
     namedRepos.has(repo.toLowerCase()) || seen.has(repo.toLowerCase());
+  /**
+   * A repository only projects the caller cannot see are mapped to. Its pull
+   * requests say nothing here, even when a wildcard read them; one of a
+   * visible project counts, whichever read found it.
+   */
+  const hiddenOnly = (repo: string) =>
+    namedRepos.has(repo.toLowerCase()) && !seen.has(repo.toLowerCase());
 
   // Every issue an open pull request closes, across all the repositories read,
   // since a pull request can close an issue in another one.
@@ -1105,7 +1115,7 @@ export async function getGitHubTickets(
     if (result.status === 'rejected') return;
     const wholeOrg = isOrgWildcard(targets[index].repo);
     for (const pull of result.value.openPulls) {
-      if (wholeOrg && namedElsewhere(pull.repo)) continue;
+      if (wholeOrg && hiddenOnly(pull.repo)) continue;
       for (const ref of pull.issues) withOpenPull.add(ref);
     }
   });

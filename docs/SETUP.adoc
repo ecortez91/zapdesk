@@ -631,7 +631,7 @@ GitHub or in the ZapDesk pop-up
 |Requester
 |===
 
-A pull request closes an issue when its title or description says so with a
+A pull request closes an issue when its description says so with a
 GitHub closing keyword: `Fixes #123`, `Closes owner/repo#123`, or the issue's
 full link. A link made in the issue's or pull request's *Development* sidebar
 counts too. A pull request that only mentions the issue does not count, nor does

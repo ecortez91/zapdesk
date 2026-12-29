@@ -1235,6 +1235,52 @@ describe('fetching', () => {
 
       expect(states(tickets)).toEqual({ 'acme/portal#1': 'To Do' });
     });
+
+    // The wildcard read the pull request, and both projects are the caller's:
+    // a failed read of the named repository does not undo what is known.
+    it("keeps a wildcard's closing pull request from a visible project's repository", async () => {
+      const at = (full_name: string) => ({ repository: { full_name } });
+      fetchMock.mockImplementation(async (input: string) => {
+        const url = new URL(input);
+        if (url.pathname === '/repos/acme/api/issues') return new Response('nope', { status: 500 });
+        return Response.json(
+          url.searchParams.get('state') === 'open'
+            ? [assigned(1, at('acme/portal')), pull(2, 'Fixes acme/portal#1', at('acme/api'))]
+            : []
+        );
+      });
+
+      const { tickets } = await getGitHubTickets(
+        [project('Internal', 'p1'), project('Separate', 'p2')],
+        'KnowAll',
+        { token: 'secret-token', projectRepos: { Internal: ['acme/*'], Separate: ['acme/api'] } }
+      );
+
+      expect(tickets.map((t) => [t.sourceRef, t.devOpsState, t.startUnknown])).toEqual([
+        ['acme/portal#1', 'Open', undefined],
+      ]);
+    });
+
+    // GitHub closes an issue on merge only from the description, so a
+    // keyword in the title alone is not a sign the work was started.
+    it('does not count a closing keyword in the pull request title alone', async () => {
+      gitHub({
+        'acme/portal': {
+          open: [
+            [
+              assigned(1),
+              assigned(2),
+              pull(20, 'Tidies the export', { title: 'Fixes #1' }),
+              pull(21, 'Fixes #2', { title: 'Fixes #2' }),
+            ],
+          ],
+        },
+      });
+
+      const { tickets } = await read();
+
+      expect(states(tickets)).toEqual({ 'acme/portal#1': 'To Do', 'acme/portal#2': 'Open' });
+    });
   });
 
   describe('getGitHubTickets', () => {
